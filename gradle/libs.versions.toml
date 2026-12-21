@@ -1,5 +1,5 @@
 [versions]
-managed-liquibase = "5.0.4"
+managed-liquibase = "5.0.5"
 
 micronaut = "5.2.23"
 micronaut-test = "5.0.0"
