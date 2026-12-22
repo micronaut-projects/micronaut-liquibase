@@ -30,12 +30,14 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.SortedSet;
 
 /**
@@ -139,8 +141,8 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
         }
 
         /**
-         * A ZIP may omit directory entries even though the files exist. Insert missing nested
-         * roots before the next visible classpath entry, keeping the loader's enumeration intact.
+         * Both ordinary and nested JARs can omit directory entries. Insert their search
+         * locations before the next visible root so Liquibase does not append them out of order.
          */
         private void addImplicitDirectories(List<URL> locations, String path) throws IOException {
             var roots = new ArrayList<String>();
@@ -149,7 +151,13 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
                     // Walk child before parent and each URL list backwards to find the next visible root.
                     for (URL url : List.of(urlLoader.getURLs()).reversed()) {
                         String base = url.toExternalForm();
-                        roots.add("file".equals(url.getProtocol()) && !base.endsWith("/") ? "jar:" + base + "!/" : base);
+                        if ("file".equals(url.getProtocol()) && !base.endsWith("/")) {
+                            String name = url.getPath().toLowerCase(Locale.ROOT);
+                            if (name.endsWith(".jar") || name.endsWith(".zip")) {
+                                base = "jar:" + base + "!/";
+                            }
+                        }
+                        roots.add(base);
                     }
                 }
             }
@@ -173,7 +181,11 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
                 int index = directories.indexOf(directory);
                 if (index >= 0) {
                     insertAt = index;
-                } else if (isJarDirectory(root)) {
+                } else if (isLocalJar(root)) {
+                    // Skip absent optional archives without hiding errors from existing JARs.
+                    if (Files.notExists(archivePath(root))) {
+                        continue;
+                    }
                     locations.add(insertAt, URI.create(directory).toURL());
                     directories.add(insertAt, directory);
                 }
@@ -185,9 +197,16 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
         }
 
         private static boolean isJarDirectory(String url) {
+            return isLocalJar(url) && !url.endsWith("!/");
+        }
+
+        private static boolean isLocalJar(String url) {
             int separator = url.indexOf("!/");
-            return url.startsWith("jar:file:") && separator >= 0 && separator == url.lastIndexOf("!/")
-                && !url.endsWith("!/");
+            return url.startsWith("jar:file:") && separator >= 0 && separator == url.lastIndexOf("!/");
+        }
+
+        private static Path archivePath(String url) {
+            return Path.of(URI.create(url.substring("jar:".length(), url.indexOf("!/"))));
         }
 
         private static String nestedRoot(URL location, String path) {
@@ -201,8 +220,7 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
         }
 
         private static List<Resource> searchJarDirectory(URL location, String root, String path, SearchOptions options) throws IOException {
-            String archive = location.getPath();
-            Path jar = Path.of(URI.create(archive.substring(0, archive.indexOf("!/"))));
+            Path jar = archivePath(location.toExternalForm());
             try (var accessor = new ZipResourceAccessor(jar) {
                 @Override
                 protected Path getRootPath() {

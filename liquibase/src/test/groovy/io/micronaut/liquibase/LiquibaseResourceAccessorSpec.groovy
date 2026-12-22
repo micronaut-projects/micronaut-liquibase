@@ -88,37 +88,78 @@ class LiquibaseResourceAccessorSpec extends Specification {
         path << ['db/changelog', 'db/changelog/']
     }
 
-    void 'duplicate changelogs keep classloader order with ordinaryFirst=#ordinaryFirst and directoryEntry=#directoryEntry'() {
+    void 'a missing optional nested JAR does not prevent discovery in an existing directory'() {
         given:
+        def missing = URI.create("jar:${tempDir.resolve('missing.jar').toUri()}!/MICRONAUT-INF/classes/").toURL()
         def classes = tempDir.resolve('classes')
         Files.createDirectories(classes.resolve('db/changelog'))
+        def changelog = Files.createFile(classes.resolve('db/changelog/01.sql'))
+        def loader = new URLClassLoader([missing, classes.toUri().toURL()] as URL[], (ClassLoader) null)
+        def environment = Stub(Environment) { getClassLoader() >> loader }
+        def accessor = new LiquibaseResourceAccessor(environment)
+
+        expect:
+        accessor.search('db/changelog/', true)*.uri == [changelog.toUri()]
+
+        cleanup:
+        accessor?.close()
+        loader?.close()
+    }
+
+    void 'duplicate changelogs keep classloader order with #kind first=#ordinaryFirst and nested directoryEntry=#directoryEntry'() {
+        given:
         def name = 'db/changelog/01.sql'
-        Files.writeString(classes.resolve(name), 'ordinary')
-        def ordinary = classes.toUri().toURL()
+        def ordinary = ordinaryRoot(kind, name)
         def nested = applicationJar('MICRONAUT-INF/classes/', [:], directoryEntry)
         def urls = ordinaryFirst ? [ordinary, nested] : [nested, ordinary]
         def loader = new URLClassLoader(urls as URL[], (ClassLoader) null)
         def environment = Stub(Environment) { getClassLoader() >> loader }
         def accessor = new LiquibaseResourceAccessor(environment)
-        def expected = Collections.list(loader.getResources(name))*.toURI()
+        def expected = Collections.list(loader.getResources(name)).collect { resourceLocation(it.toURI()) }
 
         when:
         def matches = accessor.search('db/changelog/', true).findAll { it.path == name }
 
         then:
         expected.size() == 2
-        matches*.uri == expected
+        matches.collect { resourceLocation(it.uri) } == expected
 
         cleanup:
         accessor?.close()
         loader?.close()
 
         where:
-        ordinaryFirst | directoryEntry
-        true          | true
-        false         | true
-        true          | false
-        false         | false
+        kind        | ordinaryFirst | directoryEntry
+        'directory' | true          | true
+        'directory' | false         | true
+        'directory' | true          | false
+        'directory' | false         | false
+        'jar'       | true          | true
+        'jar'       | false         | true
+        'jar'       | true          | false
+        'jar'       | false         | false
+    }
+
+    private static URI resourceLocation(URI uri) {
+        // Compare the full archive and entry, treating file:/ and file:/// as the same local path.
+        uri.scheme == 'jar' ? URI.create(uri.rawSchemeSpecificPart) : uri
+    }
+
+    private URL ordinaryRoot(String kind, String name) {
+        if (kind == 'directory') {
+            def classes = tempDir.resolve('classes')
+            Files.createDirectories(classes.resolve(name).parent)
+            Files.writeString(classes.resolve(name), 'ordinary')
+            return classes.toUri().toURL()
+        }
+        def jar = tempDir.resolve('ordinary.jar')
+        new JarOutputStream(Files.newOutputStream(jar)).withCloseable { out ->
+            // Only the file is present. A directory lookup cannot see this classpath root.
+            out.putNextEntry(new JarEntry(name))
+            out.write('ordinary'.bytes)
+            out.closeEntry()
+        }
+        jar.toUri().toURL()
     }
 
     private URL applicationJar(String root, Map<String, String> extraFiles = [:], boolean directoryEntry = true) {
