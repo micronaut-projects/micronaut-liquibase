@@ -19,9 +19,13 @@ class LiquibaseResourceAccessorSpec extends Specification {
     @TempDir
     Path tempDir
 
-    void 'includeAll applies both changesets from a JAR classpath root #root'() {
+    void 'includeAll applies both changesets from #directory in a JAR classpath root #root'() {
         given:
-        def loader = new URLClassLoader([applicationJar(root)] as URL[], (ClassLoader) null)
+        def urls = [applicationJar(root, [:], true, directory)]
+        if (withDependency) {
+            urls.add(ordinaryRoot('jar', 'unrelated.txt'))
+        }
+        def loader = new URLClassLoader(urls as URL[], (ClassLoader) null)
         def environment = Stub(Environment) { getClassLoader() >> loader }
         def accessor = new LiquibaseResourceAccessor(environment)
         def connection = DriverManager.getConnection('jdbc:h2:mem:')
@@ -32,8 +36,8 @@ class LiquibaseResourceAccessorSpec extends Specification {
 
         then:
         def result = connection.createStatement().executeQuery('SELECT filename FROM databasechangelog ORDER BY orderexecuted')
-        result.next() && result.getString(1) == 'db/changelog/01.sql'
-        result.next() && result.getString(1) == 'db/changelog/02.sql'
+        result.next() && result.getString(1) == directory + '01.sql'
+        result.next() && result.getString(1) == directory + '02.sql'
         !result.next()
 
         cleanup:
@@ -42,7 +46,31 @@ class LiquibaseResourceAccessorSpec extends Specification {
         loader?.close()
 
         where:
-        root << ['', 'MICRONAUT-INF/classes/']
+        root                      | directory        | withDependency
+        ''                        | 'db/changelog/'  | false
+        'MICRONAUT-INF/classes/'  | 'db/changelog/'  | false
+        'MICRONAUT-INF/classes/'  | 'db/my changes/' | true
+    }
+
+    void 'search preserves spaces in #path when ordinary and nested JARs both contain changesets'() {
+        given:
+        def ordinary = ordinaryRoot('jar', 'db/my changes/03.sql')
+        def nested = applicationJar('MICRONAUT-INF/classes/', [:], false, 'db/my changes/')
+        def loader = new URLClassLoader([ordinary, nested] as URL[], (ClassLoader) null)
+        def environment = Stub(Environment) { getClassLoader() >> loader }
+        def accessor = new LiquibaseResourceAccessor(environment)
+
+        expect:
+        accessor.search(path, true)*.path.sort() == [
+            'db/my changes/01.sql', 'db/my changes/02.sql', 'db/my changes/03.sql'
+        ]
+
+        cleanup:
+        accessor?.close()
+        loader?.close()
+
+        where:
+        path << ['db/my changes', 'db/my changes/']
     }
 
     void 'search finds files without a JAR directory entry alongside ordinary files and honors filters'() {
@@ -162,21 +190,21 @@ class LiquibaseResourceAccessorSpec extends Specification {
         jar.toUri().toURL()
     }
 
-    private URL applicationJar(String root, Map<String, String> extraFiles = [:], boolean directoryEntry = true) {
+    private URL applicationJar(String root, Map<String, String> extraFiles = [:], boolean directoryEntry = true, String directory = 'db/changelog/') {
         def jar = tempDir.resolve('sample app.jar').toFile()
         new JarOutputStream(jar.newOutputStream()).withCloseable { out ->
             if (directoryEntry) {
-                out.putNextEntry(new JarEntry(root + 'db/changelog/'))
+                out.putNextEntry(new JarEntry(root + directory))
                 out.closeEntry()
             }
             [
-                'master.xml': '''<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                'master.xml': """<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
                     xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
-                    <includeAll path="db/changelog/"/>
-                </databaseChangeLog>''',
-                'db/changelog/01.sql': '--liquibase formatted sql\n--changeset test:1\nCREATE TABLE books (id INT);',
-                'db/changelog/02.sql': '--liquibase formatted sql\n--changeset test:2\nINSERT INTO books VALUES (1);'
+                    <includeAll path="${directory}"/>
+                </databaseChangeLog>""",
+                (directory + '01.sql'): '--liquibase formatted sql\n--changeset test:1\nCREATE TABLE books (id INT);',
+                (directory + '02.sql'): '--liquibase formatted sql\n--changeset test:2\nINSERT INTO books VALUES (1);'
             ].plus(extraFiles).each { name, contents ->
                 out.putNextEntry(new JarEntry(root + name))
                 out.write(contents.getBytes('UTF-8'))

@@ -107,7 +107,10 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
             for (URL location : locations) {
                 String root = nestedRoot(location, path);
                 if (root.isEmpty()) {
-                    ordinary.add(location);
+                    // Liquibase cannot strip a literal path such as "db/my changes/" from
+                    // a URL ending in "db/my%20changes/". Pass the JAR root and path separately.
+                    String url = location.toExternalForm();
+                    ordinary.add(isLocalJar(url) ? URI.create(url.substring(0, url.indexOf("!/") + 2)).toURL() : location);
                 } else {
                     // Flush preceding locations before this JAR so duplicate filenames keep classpath order.
                     if (!ordinary.isEmpty()) {
