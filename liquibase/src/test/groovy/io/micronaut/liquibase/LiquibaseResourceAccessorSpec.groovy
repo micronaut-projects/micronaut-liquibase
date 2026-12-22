@@ -1,0 +1,92 @@
+package io.micronaut.liquibase
+
+import io.micronaut.context.env.Environment
+import liquibase.Contexts
+import liquibase.Liquibase
+import liquibase.database.jvm.JdbcConnection
+import liquibase.resource.ResourceAccessor
+import spock.lang.Specification
+import spock.lang.TempDir
+
+import java.nio.file.Files
+import java.nio.file.Path
+import java.sql.DriverManager
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
+
+class LiquibaseResourceAccessorSpec extends Specification {
+
+    @TempDir
+    Path tempDir
+
+    void 'includeAll applies both changesets from a JAR classpath root #root'() {
+        given:
+        def loader = new URLClassLoader([applicationJar(root)] as URL[], (ClassLoader) null)
+        def environment = Stub(Environment) { getClassLoader() >> loader }
+        def accessor = new LiquibaseResourceAccessor(environment)
+        def connection = DriverManager.getConnection('jdbc:h2:mem:')
+        def liquibase = new Liquibase('master.xml', accessor, new JdbcConnection(connection))
+
+        when:
+        liquibase.update(new Contexts())
+
+        then:
+        def result = connection.createStatement().executeQuery('SELECT filename FROM databasechangelog ORDER BY orderexecuted')
+        result.next() && result.getString(1) == 'db/changelog/01.sql'
+        result.next() && result.getString(1) == 'db/changelog/02.sql'
+        !result.next()
+
+        cleanup:
+        liquibase?.close()
+        accessor?.close()
+        loader?.close()
+
+        where:
+        root << ['', 'MICRONAUT-INF/classes/']
+    }
+
+    void 'search combines a nested JAR directory with ordinary classpath entries and honors filters'() {
+        given:
+        def classes = tempDir.resolve('classes')
+        Files.createDirectories(classes.resolve('db/changelog'))
+        Files.createFile(classes.resolve('db/changelog/03.sql'))
+        def urls = [applicationJar('MICRONAUT-INF/classes/', ['db/changelog/notes.txt': '', 'db/changelog/extra/ignored.sql': '']),
+                    classes.toUri().toURL()] as URL[]
+        def loader = new URLClassLoader(urls, (ClassLoader) null)
+        def environment = Stub(Environment) { getClassLoader() >> loader }
+        def accessor = new LiquibaseResourceAccessor(environment)
+        def options = new ResourceAccessor.SearchOptions()
+        options.setTrimmedEndsWithFilter('.sql')
+        options.setMaxDepth(1)
+
+        expect:
+        accessor.search('db/changelog/', options)*.path.sort() == [
+            'db/changelog/01.sql', 'db/changelog/02.sql', 'db/changelog/03.sql'
+        ]
+
+        cleanup:
+        accessor?.close()
+        loader?.close()
+    }
+
+    private URL applicationJar(String root, Map<String, String> extraFiles = [:]) {
+        def jar = tempDir.resolve('sample app.jar').toFile()
+        new JarOutputStream(jar.newOutputStream()).withCloseable { out ->
+            [
+                'master.xml': '''<databaseChangeLog xmlns="http://www.liquibase.org/xml/ns/dbchangelog"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog https://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">
+                    <includeAll path="db/changelog/"/>
+                </databaseChangeLog>''',
+                'db/changelog/': '',
+                'db/changelog/01.sql': '--liquibase formatted sql\n--changeset test:1\nCREATE TABLE books (id INT);',
+                'db/changelog/02.sql': '--liquibase formatted sql\n--changeset test:2\nINSERT INTO books VALUES (1);'
+            ].plus(extraFiles).each { name, contents ->
+                out.putNextEntry(new JarEntry(root + name))
+                out.write(contents.getBytes('UTF-8'))
+                out.closeEntry()
+            }
+        }
+        URI.create("jar:${jar.toURI()}!/${root}").toURL()
+    }
+}
