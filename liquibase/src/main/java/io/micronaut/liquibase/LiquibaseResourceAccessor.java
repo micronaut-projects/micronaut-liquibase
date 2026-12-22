@@ -23,17 +23,19 @@ import liquibase.resource.FileSystemResourceAccessor;
 import liquibase.resource.Resource;
 import liquibase.resource.ResourceAccessor;
 import liquibase.resource.ZipResourceAccessor;
+import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URL;
+import java.net.URLClassLoader;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 import java.util.SortedSet;
 
 /**
@@ -95,67 +97,119 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
 
         @Override
         public List<Resource> search(String path, SearchOptions options) throws IOException {
-            try {
-                return super.search(path, options);
-            } catch (IOException failure) {
-                return searchNestedRoots(path, options, failure);
-            }
-        }
-
-        private List<Resource> searchNestedRoots(String path, SearchOptions options, IOException failure) throws IOException {
-            // Liquibase cannot open a classpath root such as app.jar!/MICRONAUT-INF/classes/.
             var locations = Collections.list(loader.getResources(path));
-            var ordinary = new ArrayList<URL>();
+            addImplicitDirectories(locations, path);
+
             var results = new LinkedHashSet<Resource>();
+            var ordinary = new ArrayList<URL>();
             for (URL location : locations) {
-                if (!searchJarDirectory(location, path, options, results)) {
+                String root = nestedRoot(location, path);
+                if (root.isEmpty()) {
                     ordinary.add(location);
+                } else {
+                    // Flush preceding locations before this JAR so duplicate filenames keep classpath order.
+                    if (!ordinary.isEmpty()) {
+                        results.addAll(searchOrdinary(ordinary, path, options, null));
+                        ordinary.clear();
+                    }
+                    results.addAll(searchJarDirectory(location, root, path, options));
                 }
             }
             if (ordinary.size() == locations.size()) {
-                throw failure;
+                return super.search(path, options);
             }
-
-            // Keep the other roots and Liquibase's additional URLClassLoader accessors.
-            var remaining = new ClassLoader(loader) {
-                @Override
-                public Enumeration<URL> getResources(String name) throws IOException {
-                    return name.equals(path) ? Collections.enumeration(ordinary) : super.getResources(name);
-                }
-            };
-            try (var delegate = new ClassLoaderResourceAccessor(remaining)) {
-                results.addAll(delegate.search(path, options));
-            } catch (Exception e) {
-                throw new IOException(e.getMessage(), e);
-            }
+            // Only the last batch includes Liquibase's additional URLClassLoader accessors.
+            results.addAll(searchOrdinary(ordinary, path, options, loader));
             return new ArrayList<>(results);
         }
 
-        private static boolean searchJarDirectory(URL location, String path, SearchOptions options,
-                                                  Set<Resource> results) throws IOException {
-            if (!"jar".equals(location.getProtocol()) || !location.getPath().startsWith("file:")) {
-                return false;
+        private static List<Resource> searchOrdinary(List<URL> locations, String path, SearchOptions options,
+                                                      @Nullable ClassLoader parent) throws IOException {
+            var view = new ClassLoader(parent) {
+                @Override
+                public Enumeration<URL> getResources(String name) throws IOException {
+                    return name.equals(path) ? Collections.enumeration(locations) : super.getResources(name);
+                }
+            };
+            try (var delegate = new ClassLoaderResourceAccessor(view)) {
+                return delegate.search(path, options);
+            } catch (Exception e) {
+                throw new IOException(e.getMessage(), e);
+            }
+        }
+
+        /**
+         * A ZIP may omit directory entries even though the files exist. Insert missing nested
+         * roots before the next visible classpath entry, keeping the loader's enumeration intact.
+         */
+        private void addImplicitDirectories(List<URL> locations, String path) throws IOException {
+            var roots = new ArrayList<String>();
+            for (ClassLoader current = loader; current != null; current = current.getParent()) {
+                if (current instanceof URLClassLoader urlLoader) {
+                    // Walk child before parent and each URL list backwards to find the next visible root.
+                    for (URL url : List.of(urlLoader.getURLs()).reversed()) {
+                        String base = url.toExternalForm();
+                        roots.add("file".equals(url.getProtocol()) && !base.endsWith("/") ? "jar:" + base + "!/" : base);
+                    }
+                }
+            }
+            if (roots.stream().noneMatch(MigrationClassLoaderAccessor::isJarDirectory)) {
+                return;
+            }
+
+            String encodedPath;
+            try {
+                encodedPath = new URI(null, null, "/" + path, null).getRawPath().substring(1);
+            } catch (URISyntaxException e) {
+                throw new IOException("Invalid search path " + path, e);
+            }
+            var directories = new ArrayList<String>();
+            for (URL location : locations) {
+                directories.add(withSlash(location.toExternalForm()));
+            }
+            int insertAt = locations.size();
+            for (String root : roots) {
+                String directory = withSlash(root + encodedPath);
+                int index = directories.indexOf(directory);
+                if (index >= 0) {
+                    insertAt = index;
+                } else if (isJarDirectory(root)) {
+                    locations.add(insertAt, URI.create(directory).toURL());
+                    directories.add(insertAt, directory);
+                }
+            }
+        }
+
+        private static String withSlash(String value) {
+            return value.endsWith("/") ? value : value + "/";
+        }
+
+        private static boolean isJarDirectory(String url) {
+            int separator = url.indexOf("!/");
+            return url.startsWith("jar:file:") && separator >= 0 && separator == url.lastIndexOf("!/")
+                && !url.endsWith("!/");
+        }
+
+        private static String nestedRoot(URL location, String path) {
+            if (!isJarDirectory(location.toExternalForm())) {
+                return "";
             }
             String archive = location.getPath();
-            int separator = archive.indexOf("!/");
-            if (separator < 0 || separator != archive.lastIndexOf("!/")) {
-                return false;
-            }
-            String entry = URI.create(archive.substring(separator + 1)).getPath().substring(1);
-            String directory = path.endsWith("/") ? path : path + "/";
-            if (!entry.endsWith("/" + directory)) {
-                return false;
-            }
-            String root = entry.substring(0, entry.length() - directory.length());
-            // Let Liquibase apply depth and filename filters relative to the application root.
-            try (var accessor = new ZipResourceAccessor(Path.of(URI.create(archive.substring(0, separator)))) {
+            String entry = withSlash(URI.create(archive.substring(archive.indexOf("!/") + 1)).getPath().substring(1));
+            String directory = withSlash(path);
+            return entry.endsWith("/" + directory) ? entry.substring(0, entry.length() - directory.length()) : "";
+        }
+
+        private static List<Resource> searchJarDirectory(URL location, String root, String path, SearchOptions options) throws IOException {
+            String archive = location.getPath();
+            Path jar = Path.of(URI.create(archive.substring(0, archive.indexOf("!/"))));
+            try (var accessor = new ZipResourceAccessor(jar) {
                 @Override
                 protected Path getRootPath() {
                     return super.getRootPath().resolve(root);
                 }
             }) {
-                results.addAll(accessor.search(path, options));
-                return true;
+                return accessor.search(path, options);
             } catch (Exception e) {
                 throw new IOException("Cannot search " + location, e);
             }
