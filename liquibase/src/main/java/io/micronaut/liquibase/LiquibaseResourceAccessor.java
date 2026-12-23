@@ -148,22 +148,7 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
          * locations before the next visible root so Liquibase does not append them out of order.
          */
         private void addImplicitDirectories(List<URL> locations, String path) throws IOException {
-            var roots = new ArrayList<String>();
-            for (ClassLoader current = loader; current != null; current = current.getParent()) {
-                if (current instanceof URLClassLoader urlLoader) {
-                    // Walk child before parent and each URL list backwards to find the next visible root.
-                    for (URL url : List.of(urlLoader.getURLs()).reversed()) {
-                        String base = url.toExternalForm();
-                        if ("file".equals(url.getProtocol()) && !base.endsWith("/")) {
-                            String name = url.getPath().toLowerCase(Locale.ROOT);
-                            if (name.endsWith(".jar") || name.endsWith(".zip")) {
-                                base = "jar:" + base + "!/";
-                            }
-                        }
-                        roots.add(base);
-                    }
-                }
-            }
+            var roots = classpathRootsInReverseOrder();
             if (roots.stream().noneMatch(MigrationClassLoaderAccessor::isJarDirectory)) {
                 return;
             }
@@ -193,6 +178,30 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
                     directories.add(insertAt, directory);
                 }
             }
+        }
+
+        private List<String> classpathRootsInReverseOrder() {
+            var roots = new ArrayList<String>();
+            // Walk child before parent and each URL list backwards to find the next visible root.
+            for (ClassLoader current = loader; current != null; current = current.getParent()) {
+                if (current instanceof URLClassLoader urlLoader) {
+                    for (URL url : List.of(urlLoader.getURLs()).reversed()) {
+                        roots.add(classpathRoot(url));
+                    }
+                }
+            }
+            return roots;
+        }
+
+        private static String classpathRoot(URL url) {
+            String base = url.toExternalForm();
+            if ("file".equals(url.getProtocol()) && !base.endsWith("/")) {
+                String name = url.getPath().toLowerCase(Locale.ROOT);
+                if (name.endsWith(".jar") || name.endsWith(".zip")) {
+                    return "jar:" + base + "!/";
+                }
+            }
+            return base;
         }
 
         private static String withSlash(String value) {
