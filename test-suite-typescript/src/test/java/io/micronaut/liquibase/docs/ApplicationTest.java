@@ -1,6 +1,7 @@
 package io.micronaut.liquibase.docs;
 
 import io.micronaut.context.typescript.TypeScriptApplication;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.bridge.SLF4JBridgeHandler;
 
@@ -9,6 +10,9 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.logging.Handler;
+import java.util.logging.LogManager;
+import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -18,6 +22,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Written in Java because it starts the application as its process does, with the main class of the TypeScript run time.
  */
 class ApplicationTest {
+
+    private final Logger rootLogger = LogManager.getLogManager().getLogger("");
+    private final Handler[] handlers = rootLogger.getHandlers();
+
+    @AfterEach
+    void restoreTheHandlersOfTheRootLogger() {
+        SLF4JBridgeHandler.uninstall();
+        for (Handler handler : handlers) {
+            rootLogger.addHandler(handler);
+        }
+    }
 
     @Test
     void theApplicationBridgesJulToSlf4jAndRunsTheMigrations() throws SQLException {
