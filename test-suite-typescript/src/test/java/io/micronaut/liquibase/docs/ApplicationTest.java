@@ -28,7 +28,10 @@ class ApplicationTest {
 
     @AfterEach
     void restoreTheHandlersOfTheRootLogger() {
-        SLF4JBridgeHandler.uninstall();
+        // the bridge, or the handlers that are still there if the application did not start
+        for (Handler handler : rootLogger.getHandlers()) {
+            rootLogger.removeHandler(handler);
+        }
         for (Handler handler : handlers) {
             rootLogger.addHandler(handler);
         }
