@@ -33,22 +33,27 @@ In this case it is enough to inject a `Datasource` in anyone of your singletons 
 
 == Run migrations manually
 
-If you need more control to decide when the migrations are executed it is possible to configure the application like this:
+To run migrations manually, keep Liquibase enabled and disable automatic migrations for the `default` datasource.
+Set `change-log` to the root changelog that `run` should apply.
 
 [configuration]
 ----
-liquibase:
-  enabled: true
-  datasources:
-    default:
-      enabled: false
+include::{liquibasetests}/resources/application-custom-migrator.yml[indent=0]
 ----
 
-- Liquibase needs to be enabled
-- Liquibase migrations can be disabled for a specific datasource
+You can now inject `LiquibaseMigrator` and call `run` when you want to apply the migrations.
 
-Now you can inject the `LiquibaseMigrator` bean and call manually the method `run` to execute the migrations when you want.
+To customize migrations when the `default` datasource is created, extend `LiquibaseMigrator` and override `onCreated`.
+Use `@Replaces(LiquibaseMigrator.class)` so beans that inject `LiquibaseMigrator` receive your subclass.
+Keep automatic migrations disabled as shown above so only the custom migrator runs.
 
+[source,java]
+----
+include::{liquibasetests}/java/example/JavaMigrator.java[tag=migrator,indent=0]
+----
+
+The migrator looks up the Liquibase configuration by datasource name and unwraps the datasource before calling `run`.
+It returns the original datasource so other beans still receive the configured wrapper.
 
 There are several options available for configuration:
 
