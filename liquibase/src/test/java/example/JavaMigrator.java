@@ -3,6 +3,8 @@ package example;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.event.BeanCreatedEvent;
+import io.micronaut.core.naming.NameResolver;
+import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.jdbc.DataSourceResolver;
 import io.micronaut.liquibase.LiquibaseConfigurationProperties;
 import io.micronaut.liquibase.LiquibaseMigrator;
@@ -11,8 +13,9 @@ import liquibase.resource.ResourceAccessor;
 
 import javax.sql.DataSource;
 
-@Singleton
 @Requires(property = "spec.name", value = "JavaMigrator")
+// tag::migrator[]
+@Singleton
 public class JavaMigrator extends LiquibaseMigrator {
 
     public JavaMigrator(ApplicationContext context, ResourceAccessor resourceAccessor,
@@ -23,8 +26,14 @@ public class JavaMigrator extends LiquibaseMigrator {
     @Override
     public DataSource onCreated(BeanCreatedEvent<DataSource> event) {
         DataSource dataSource = event.getBean();
-        run(getApplicationContext().getBean(LiquibaseConfigurationProperties.class),
-            getDataSourceResolver().resolve(dataSource));
+        if (event.getBeanDefinition() instanceof NameResolver resolver) {
+            resolver.resolveName()
+                .filter("default"::equals)
+                .flatMap(name -> getApplicationContext().findBean(
+                    LiquibaseConfigurationProperties.class, Qualifiers.byName(name)))
+                .ifPresent(config -> run(config, getDataSourceResolver().resolve(dataSource)));
+        }
         return dataSource;
     }
 }
+// end::migrator[]

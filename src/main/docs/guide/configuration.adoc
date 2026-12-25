@@ -47,8 +47,18 @@ liquibase:
 - Liquibase needs to be enabled
 - Liquibase migrations can be disabled for a specific datasource
 
-Now you can inject the `LiquibaseMigrator` bean and call manually the method `run` to execute the migrations when you want.
+You can now inject `LiquibaseMigrator` and call `run` when you want to apply the migrations.
 
+To customize migrations when a datasource is created, extend `LiquibaseMigrator` and override `onCreated`.
+This example handles only the `default` datasource. Keep automatic migrations disabled for it as shown above so only the custom migrator runs.
+
+[source,java]
+----
+include::{liquibasetests}/java/example/JavaMigrator.java[tag=migrator,indent=0]
+----
+
+The migrator looks up the Liquibase configuration by datasource name and unwraps the datasource before calling `run`.
+It returns the original datasource so other beans still receive the configured wrapper.
 
 There are several options available for configuration:
 
