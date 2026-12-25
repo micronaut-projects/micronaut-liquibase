@@ -2,6 +2,7 @@ package example
 
 import groovy.sql.Sql
 import io.micronaut.context.ApplicationContext
+import io.micronaut.context.annotation.Replaces
 import io.micronaut.context.annotation.Requires
 import io.micronaut.context.event.BeanCreatedEvent
 import io.micronaut.inject.qualifiers.Qualifiers
@@ -28,13 +29,12 @@ class CustomLiquibaseMigratorSpec extends Specification {
             'spec.name': type.simpleName,
             'datasources.default.url': 'jdbc:h2:mem:' + type.simpleName,
             'datasources.default.username': 'sa',
-            'datasources.default.password': '',
-            'liquibase.datasources.default.enabled': false,
-            'liquibase.datasources.default.change-log': 'classpath:db/liquibase-changelog.xml'
-        ])
+            'datasources.default.password': ''
+        ], 'custom-migrator')
         def sql = new Sql(context.getBean(DataSource))
 
         then:
+        type.isInstance(context.getBean(LiquibaseMigrator))
         sql.firstRow('select count(*) from books')[0] == 2
 
         cleanup:
@@ -85,6 +85,7 @@ class CustomLiquibaseMigratorSpec extends Specification {
     }
 
     @Singleton
+    @Replaces(LiquibaseMigrator)
     @Requires(property = 'spec.name', value = 'GroovyMigrator')
     static class GroovyMigrator extends LiquibaseMigrator {
         GroovyMigrator(ApplicationContext context, ResourceAccessor resourceAccessor,

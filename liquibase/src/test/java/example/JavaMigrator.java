@@ -1,6 +1,7 @@
 package example;
 
 import io.micronaut.context.ApplicationContext;
+import io.micronaut.context.annotation.Replaces;
 import io.micronaut.context.annotation.Requires;
 import io.micronaut.context.event.BeanCreatedEvent;
 import io.micronaut.core.naming.NameResolver;
@@ -16,6 +17,7 @@ import javax.sql.DataSource;
 @Requires(property = "spec.name", value = "JavaMigrator")
 // tag::migrator[]
 @Singleton
+@Replaces(LiquibaseMigrator.class)
 public class JavaMigrator extends LiquibaseMigrator {
 
     public JavaMigrator(ApplicationContext context, ResourceAccessor resourceAccessor,
