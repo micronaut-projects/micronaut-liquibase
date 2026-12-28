@@ -1,0 +1,6 @@
+liquibase:
+  enabled: true
+  datasources:
+    default:
+      enabled: false
+      change-log: classpath:db/liquibase-changelog.xml

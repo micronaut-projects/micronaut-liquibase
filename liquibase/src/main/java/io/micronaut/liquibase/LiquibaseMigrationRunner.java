@@ -22,8 +22,6 @@ import io.micronaut.core.annotation.Nullable;
 import io.micronaut.core.naming.NameResolver;
 import io.micronaut.inject.qualifiers.Qualifiers;
 import io.micronaut.jdbc.DataSourceResolver;
-import io.micronaut.scheduling.TaskExecutors;
-import io.micronaut.scheduling.annotation.Async;
 import jakarta.inject.Singleton;
 import liquibase.resource.ResourceAccessor;
 
@@ -53,6 +51,14 @@ class LiquibaseMigrationRunner extends AbstractLiquibaseMigration implements Bea
         this.dataSourceResolver = dataSourceResolver != null ? dataSourceResolver : DataSourceResolver.DEFAULT;
     }
 
+    /**
+     * @return The resolver for unwrapping a data source before migration
+     * @since 7.3.0
+     */
+    protected DataSourceResolver getDataSourceResolver() {
+        return dataSourceResolver;
+    }
+
     @Override
     public DataSource onCreated(BeanCreatedEvent<DataSource> event) {
         DataSource dataSource = event.getBean();
@@ -66,17 +72,4 @@ class LiquibaseMigrationRunner extends AbstractLiquibaseMigration implements Bea
         }
         return dataSource;
     }
-
-    /**
-     * Run a migration asynchronously.
-     *
-     * @param config     The {@link LiquibaseConfigurationProperties}
-     * @param dataSource The {@link DataSource}
-     */
-    @Async(TaskExecutors.IO)
-    @Override
-    void migrateAsync(LiquibaseConfigurationProperties config, DataSource dataSource) {
-        super.migrateAsync(config, dataSource);
-    }
-
 }

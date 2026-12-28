@@ -17,6 +17,7 @@ dependencies {
 
     implementation mn.reactor
 
+    testAnnotationProcessor mn.micronaut.inject.java
     testAnnotationProcessor libs.groovy.sql
     testAnnotationProcessor(mnData.javax.persistence.api)
 

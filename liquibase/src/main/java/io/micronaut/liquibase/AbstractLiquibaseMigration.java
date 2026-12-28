@@ -77,6 +77,14 @@ public class AbstractLiquibaseMigration {
     }
 
     /**
+     * @return The application context for looking up migration configurations
+     * @since 7.3.0
+     */
+    protected ApplicationContext getApplicationContext() {
+        return applicationContext;
+    }
+
+    /**
      * Run Liquibase migration for a specific config and a dataSource.
      *
      * @param config     The {@link LiquibaseConfigurationProperties}
@@ -109,7 +117,7 @@ public class AbstractLiquibaseMigration {
      * @param dataSource The {@link DataSource}
      */
     @Async(TaskExecutors.IO)
-    void migrateAsync(LiquibaseConfigurationProperties config, DataSource dataSource) {
+    protected void migrateAsync(LiquibaseConfigurationProperties config, DataSource dataSource) {
         migrate(config, dataSource);
     }
 
