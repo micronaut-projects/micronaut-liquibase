@@ -16,9 +16,11 @@
 package io.micronaut.liquibase;
 
 import io.micronaut.context.env.Environment;
+import io.micronaut.core.util.NativeImageUtils;
 import jakarta.inject.Singleton;
 import liquibase.resource.ClassLoaderResourceAccessor;
 import liquibase.resource.CompositeResourceAccessor;
+import liquibase.resource.DirectoryResourceAccessor;
 import liquibase.resource.FileSystemResourceAccessor;
 import liquibase.resource.Resource;
 import liquibase.resource.ResourceAccessor;
@@ -30,6 +32,9 @@ import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystemAlreadyExistsException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -38,6 +43,7 @@ import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.SortedSet;
 
 /**
@@ -99,6 +105,10 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
 
         @Override
         public List<Resource> search(String path, SearchOptions options) throws IOException {
+            if (NativeImageUtils.inImageRuntimeCode()) {
+                // Native images can omit directory URLs, and Liquibase cannot scan resource: URLs.
+                return new DirectoryResourceAccessor(nativeResourceFileSystem().getPath("/")).search(path, options);
+            }
             var locations = Collections.list(loader.getResources(path));
             addImplicitDirectories(locations, path);
 
@@ -126,6 +136,16 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
             // Only the last batch includes Liquibase's additional URLClassLoader accessors.
             results.addAll(searchOrdinary(ordinary, path, options, loader));
             return new ArrayList<>(results);
+        }
+
+        private static FileSystem nativeResourceFileSystem() throws IOException {
+            // The file system is shared and the returned resources still need it after search completes.
+            URI root = URI.create("resource:/");
+            try {
+                return FileSystems.newFileSystem(root, Map.of("create", "true"));
+            } catch (FileSystemAlreadyExistsException e) {
+                return FileSystems.getFileSystem(root);
+            }
         }
 
         private static List<Resource> searchOrdinary(List<URL> locations, String path, SearchOptions options,

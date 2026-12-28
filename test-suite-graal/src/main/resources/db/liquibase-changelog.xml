@@ -12,4 +12,6 @@
     <sqlFile path="changelog/03-native-image-sql-file.sql" relativeToChangelogFile="true"/>
   </changeSet>
 
+  <includeAll path="liquibase" relativeToChangelogFile="true"/>
+
 </databaseChangeLog>
