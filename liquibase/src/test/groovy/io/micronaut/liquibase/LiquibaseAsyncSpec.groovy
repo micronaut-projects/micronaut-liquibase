@@ -3,63 +3,60 @@ package io.micronaut.liquibase
 import groovy.sql.Sql
 import io.micronaut.context.ApplicationContext
 import io.micronaut.context.env.Environment
-import spock.lang.AutoCleanup
-import spock.lang.Ignore
-import spock.lang.Shared
+import io.micronaut.inject.qualifiers.Qualifiers
+import io.micronaut.scheduling.TaskExecutors
 import spock.lang.Specification
-import spock.util.concurrent.PollingConditions
+import spock.lang.Timeout
 
 import javax.sql.DataSource
+import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
-@Ignore("https://github.com/micronaut-projects/micronaut-liquibase/issues/155")
 class LiquibaseAsyncSpec extends Specification {
 
-    @Shared
-    Map<String, Object> config = [
-        'datasources.default.url'                      : 'jdbc:h2:mem:liquibaseAsyncDb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=TRUE',
-        'datasources.default.username'                 : 'sa',
-        'datasources.default.password'                 : '',
-        'datasources.default.driverClassName'          : 'org.h2.Driver',
-
-        'jpa.default.packages-to-scan'                 : ['example.micronaut'],
-        'jpa.default.properties.hibernate.hbm2ddl.auto': 'none',
-        'jpa.default.properties.hibernate.show_sql'    : true,
-
-        'liquibase.datasources.default.async'          : true,
-        'liquibase.datasources.default.dropFirst'      : true,
-        'liquibase.datasources.default.change-log'     : 'classpath:db/liquibase-changelog.xml',
-    ]
-
-    @Shared
-    @AutoCleanup
-    ApplicationContext applicationContext = ApplicationContext.run(config as Map<String, Object>, Environment.TEST)
-
-    void "test liquibase changelog can be run asynchronously"() {
-        when:
-        applicationContext.getBean(DataSource)
-
-        then:
-        noExceptionThrown()
+    @Timeout(value = 1, unit = TimeUnit.MINUTES)
+    void "the datasource is available before the asynchronous migration completes"() {
+        given:
+        def changeLog = 'classpath:db/liquibase-changelog.xml'
+        def release = new CountDownLatch(1)
+        def context = ApplicationContext.builder([
+            'datasources.default.url'                 : 'jdbc:h2:mem:' + UUID.randomUUID(),
+            'datasources.default.username'            : 'sa',
+            'datasources.default.password'            : '',
+            'datasources.default.driverClassName'     : 'org.h2.Driver',
+            'liquibase.datasources.default.async'     : true,
+            'liquibase.datasources.default.dropFirst' : true,
+            'liquibase.datasources.default.change-log': changeLog
+        ], Environment.TEST).build()
+        // Startup can create the datasource, so block the IO worker before starting the context.
+        def io = Executors.newSingleThreadExecutor()
+        context.registerSingleton(ExecutorService, io, Qualifiers.byName(TaskExecutors.IO))
+        def blocker = io.submit({ release.await() } as Runnable)
 
         when:
-        LiquibaseConfigurationProperties config = applicationContext.getBean(LiquibaseConfigurationProperties)
+        context.start()
+        def sql = new Sql(context.getBean(DataSource))
 
         then:
-        noExceptionThrown()
-        config.getChangeLog() == 'classpath:db/liquibase-changelog.xml'
+        context.getBean(LiquibaseConfigurationProperties).changeLog == changeLog
+        sql.firstRow("SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_NAME = 'BOOKS'") == null
+        !blocker.isDone()
 
         when:
-        PollingConditions conditions = new PollingConditions(timeout: 5)
-
-        Map db = [url:'jdbc:h2:mem:liquibaseAsyncDb', user:'sa', password:'', driver:'org.h2.Driver']
-        Sql sql = Sql.newInstance(db.url, db.user, db.password, db.driver)
+        release.countDown()
+        // The query runs on the same worker after the queued migration finishes.
+        def books = io.submit({ sql.rows('SELECT name FROM books ORDER BY id')*.name } as Callable)
 
         then:
-        conditions.eventually {
-            sql.rows('select count(*) from books').get(0)[0] == 2
-        }
+        books.get() == ['Building Microservice', 'Release it']
 
         cleanup:
-        sql.close()
+        release.countDown()
+        sql?.close()
+        context?.close()
+        io?.shutdownNow()
     }
 }
