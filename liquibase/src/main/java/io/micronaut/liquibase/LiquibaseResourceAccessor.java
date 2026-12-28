@@ -105,14 +105,17 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
 
         @Override
         public List<Resource> search(String path, SearchOptions options) throws IOException {
-            if (NativeImageUtils.inImageRuntimeCode()) {
-                // Native images can omit directory URLs, and Liquibase cannot scan resource: URLs.
-                return new DirectoryResourceAccessor(nativeResourceFileSystem().getPath("/")).search(path, options);
-            }
             var locations = Collections.list(loader.getResources(path));
+            var results = new LinkedHashSet<Resource>();
+            boolean nativeImage = NativeImageUtils.inImageRuntimeCode();
+            if (nativeImage) {
+                // Native images can omit directory URLs. Scan embedded resources separately and
+                // keep external classpath locations, since Liquibase cannot parse resource: URLs.
+                locations.removeIf(location -> "resource".equals(location.getProtocol()));
+                results.addAll(new DirectoryResourceAccessor(nativeResourceFileSystem().getPath("/")).search(path, options));
+            }
             addImplicitDirectories(locations, path);
 
-            var results = new LinkedHashSet<Resource>();
             var ordinary = new ArrayList<URL>();
             for (URL location : locations) {
                 String root = nestedRoot(location, path);
@@ -130,7 +133,7 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
                     results.addAll(searchJarDirectory(location, root, path, options));
                 }
             }
-            if (ordinary.size() == locations.size()) {
+            if (!nativeImage && ordinary.size() == locations.size()) {
                 return super.search(path, options);
             }
             // Only the last batch includes Liquibase's additional URLClassLoader accessors.
