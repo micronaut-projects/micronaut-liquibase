@@ -28,6 +28,7 @@ import liquibase.resource.ZipResourceAccessor;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
@@ -89,10 +90,80 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
      * @return A list of {@link ResourceAccessor} to look for migrations
      */
     protected static List<ResourceAccessor> buildResourceAccessors(Environment environment) {
-        List<ResourceAccessor> resourceAccessors = new ArrayList<>(2);
-        resourceAccessors.add(new MigrationClassLoaderAccessor(environment.getClassLoader()));
+        List<ResourceAccessor> resourceAccessors = new ArrayList<>(3);
+        ClassLoader loader = environment.getClassLoader();
+        if (NativeImageUtils.inImageRuntimeCode()) {
+            // Exact metadata can register individual files without their parent directories.
+            try {
+                resourceAccessors.add(new NativeImageResourceAccessor());
+            } catch (IOException e) {
+                throw new UncheckedIOException("Cannot open the native image resource file system", e);
+            }
+            loader = externalResources(loader);
+        }
+        resourceAccessors.add(new MigrationClassLoaderAccessor(loader));
         resourceAccessors.add(new FileSystemResourceAccessor());
         return resourceAccessors;
+    }
+
+    private static ClassLoader externalResources(ClassLoader loader) {
+        return new ClassLoader(loader) {
+            @Override
+            public Enumeration<URL> getResources(String name) throws IOException {
+                // Search external roots in parent-first order without asking the image loader
+                // for unregistered directories or files provided only at runtime.
+                var locations = new ArrayList<URL>();
+                for (ClassLoader current = loader; current != null; current = current.getParent()) {
+                    if (current instanceof URLClassLoader urlLoader) {
+                        locations.addAll(0, Collections.list(urlLoader.findResources(name)));
+                    }
+                }
+                return Collections.enumeration(locations);
+            }
+        };
+    }
+
+    private static final class NativeImageResourceAccessor extends DirectoryResourceAccessor {
+        private NativeImageResourceAccessor() throws IOException {
+            super(nativeResourceFileSystem().getPath("/"));
+        }
+
+        @Override
+        public List<Resource> getAll(String path) throws IOException {
+            return contains(path) ? super.getAll(path) : List.of();
+        }
+
+        @Override
+        public List<Resource> search(String path, SearchOptions options) throws IOException {
+            return contains(path) ? super.search(path, options) : List.of();
+        }
+
+        // Even Files.exists can trigger a missing registration for an external migration.
+        // Walk only entries listed by the image file system.
+        private boolean contains(String path) throws IOException {
+            Path directory = getRootPath();
+            for (Path part : directory.resolve(path.replace('\\', '/')).normalize()) {
+                Path next = directory.resolve(part);
+                try (var entries = Files.list(directory)) {
+                    // Listed resource paths carry an image entry ID that resolved paths lack.
+                    if (entries.map(Path::toString).noneMatch(next.toString()::equals)) {
+                        return false;
+                    }
+                }
+                directory = next;
+            }
+            return true;
+        }
+
+        private static FileSystem nativeResourceFileSystem() throws IOException {
+            // The file system is shared and the returned resources still need it after search completes.
+            URI root = URI.create("resource:/");
+            try {
+                return FileSystems.newFileSystem(root, Map.of("create", "true"));
+            } catch (FileSystemAlreadyExistsException e) {
+                return FileSystems.getFileSystem(root);
+            }
+        }
     }
 
     private static final class MigrationClassLoaderAccessor extends ClassLoaderResourceAccessor {
@@ -106,16 +177,9 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
         @Override
         public List<Resource> search(String path, SearchOptions options) throws IOException {
             var locations = Collections.list(loader.getResources(path));
-            var results = new LinkedHashSet<Resource>();
-            boolean nativeImage = NativeImageUtils.inImageRuntimeCode();
-            if (nativeImage) {
-                // Native images can omit directory URLs. Scan embedded resources separately and
-                // keep external classpath locations, since Liquibase cannot parse resource: URLs.
-                locations.removeIf(location -> "resource".equals(location.getProtocol()));
-                results.addAll(new DirectoryResourceAccessor(nativeResourceFileSystem().getPath("/")).search(path, options));
-            }
             addImplicitDirectories(locations, path);
 
+            var results = new LinkedHashSet<Resource>();
             var ordinary = new ArrayList<URL>();
             for (URL location : locations) {
                 String root = nestedRoot(location, path);
@@ -133,22 +197,12 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
                     results.addAll(searchJarDirectory(location, root, path, options));
                 }
             }
-            if (!nativeImage && ordinary.size() == locations.size()) {
+            if (ordinary.size() == locations.size()) {
                 return super.search(path, options);
             }
             // Only the last batch includes Liquibase's additional URLClassLoader accessors.
             results.addAll(searchOrdinary(ordinary, path, options, loader));
             return new ArrayList<>(results);
-        }
-
-        private static FileSystem nativeResourceFileSystem() throws IOException {
-            // The file system is shared and the returned resources still need it after search completes.
-            URI root = URI.create("resource:/");
-            try {
-                return FileSystems.newFileSystem(root, Map.of("create", "true"));
-            } catch (FileSystemAlreadyExistsException e) {
-                return FileSystems.getFileSystem(root);
-            }
         }
 
         private static List<Resource> searchOrdinary(List<URL> locations, String path, SearchOptions options,

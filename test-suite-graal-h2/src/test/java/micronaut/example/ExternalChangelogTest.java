@@ -6,19 +6,45 @@ import liquibase.Contexts;
 import liquibase.Liquibase;
 import liquibase.database.jvm.JdbcConnection;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledInNativeImage;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.DriverManager;
+import java.util.Enumeration;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ExternalChangelogTest {
+
+    @Test
+    @EnabledInNativeImage
+    void discoversIndividuallyRegisteredFilesWithoutLookingUpTheDirectory() throws Exception {
+        // With --exact-reachability-metadata, the SQL files can be registered without
+        // their directory. Fail on the same lookup even when the suite runs in default mode.
+        var loader = new ClassLoader(getClass().getClassLoader()) {
+            @Override
+            public Enumeration<URL> getResources(String name) throws IOException {
+                if (name.equals("db/liquibase/") || name.equals("db/liquibase")) {
+                    throw new AssertionError("The migration directory is not registered in the image");
+                }
+                return super.getResources(name);
+            }
+        };
+        try (var context = ApplicationContext.builder(loader).build();
+             var accessor = new LiquibaseResourceAccessor(context.getEnvironment())) {
+            var paths = accessor.search("db/liquibase/", true).stream()
+                .map(resource -> resource.getPath()).sorted().toList();
+            assertEquals(List.of("db/liquibase/01-create.sql", "db/liquibase/02-insert.sql"), paths);
+        }
+    }
 
     @Test
     void includeAllCombinesEmbeddedAndExternalMigrations(@TempDir Path root) throws Exception {
