@@ -49,6 +49,13 @@ class ExternalChangelogTest {
     }
 
     @Test
+    void includesEmbeddedMigrationsWithAParentDelegatingClassLoader() throws Exception {
+        // Inherit getResources so the image loader is the first place a directory lookup would go.
+        var loader = new ClassLoader(getClass().getClassLoader()) { };
+        assertMigrations(loader, "db/liquibase-changelog.xml", "included");
+    }
+
+    @Test
     void includeAllCombinesEmbeddedAndExternalMigrations(@TempDir Path root) throws Exception {
         Path directory = Files.createDirectories(root.resolve("db/liquibase"));
         writeMaster(root.resolve("db/external-master.xml"));
@@ -61,6 +68,7 @@ class ExternalChangelogTest {
 
         try (var loader = new URLClassLoader(new URL[]{root.toUri().toURL()}, getClass().getClassLoader())) {
             assertMigrations(loader, "db/external-master.xml", "external", "included");
+            assertMigrations(new ClassLoader(loader) { }, "db/external-master.xml", "external", "included");
         }
     }
 

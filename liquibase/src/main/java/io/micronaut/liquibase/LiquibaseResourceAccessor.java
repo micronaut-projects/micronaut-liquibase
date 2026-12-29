@@ -111,13 +111,7 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
     private static ClassLoader externalResources(ClassLoader loader) {
         // Search URL roots parent first without delegating unregistered paths to the image loader.
         var roots = new ArrayList<URLClassLoader>();
-        ClassLoader parent = loader;
-        while (parent instanceof URLClassLoader urls) {
-            roots.addFirst(urls);
-            parent = urls.getParent();
-        }
-        // A custom loader supplies its own resources and handles its own parents.
-        ClassLoader custom = parent == ClassLoader.getSystemClassLoader() || parent == ClassLoader.getPlatformClassLoader() ? null : parent;
+        ClassLoader custom = collectUrlRoots(loader, roots);
         return new ClassLoader(loader) {
             @Override
             public Enumeration<URL> getResources(String name) throws IOException {
@@ -132,6 +126,30 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
                 return Collections.enumeration(locations);
             }
         };
+    }
+
+    private static @Nullable ClassLoader collectUrlRoots(ClassLoader loader, List<URLClassLoader> roots) {
+        for (ClassLoader current = loader; current != null; current = current.getParent()) {
+            if (current == ClassLoader.getSystemClassLoader() || current == ClassLoader.getPlatformClassLoader()) {
+                break;
+            }
+            if (current instanceof URLClassLoader urls) {
+                roots.addFirst(urls);
+            } else if (overridesGetResources(current)) {
+                // A custom lookup supplies its own resources and handles its own parents.
+                return current;
+            }
+            // Skip inherited getResources: it delegates unregistered paths to the image first.
+        }
+        return null;
+    }
+
+    private static boolean overridesGetResources(ClassLoader loader) {
+        try {
+            return loader.getClass().getMethod("getResources", String.class).getDeclaringClass() != ClassLoader.class;
+        } catch (NoSuchMethodException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static final class NativeImageResourceAccessor extends DirectoryResourceAccessor {
