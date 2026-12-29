@@ -90,34 +90,45 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
      * @return A list of {@link ResourceAccessor} to look for migrations
      */
     protected static List<ResourceAccessor> buildResourceAccessors(Environment environment) {
-        List<ResourceAccessor> resourceAccessors = new ArrayList<>(3);
+        List<ResourceAccessor> accessors = new ArrayList<>(3);
         ClassLoader loader = environment.getClassLoader();
         if (NativeImageUtils.inImageRuntimeCode()) {
-            // Exact metadata can register individual files without their parent directories.
             try {
-                resourceAccessors.add(new NativeImageResourceAccessor());
+                accessors.add(new NativeImageResourceAccessor());
             } catch (IOException e) {
                 throw new UncheckedIOException("Cannot open the native image resource file system", e);
             }
-            loader = externalResources(loader);
+            if (loader != ClassLoader.getSystemClassLoader()) {
+                accessors.add(new MigrationClassLoaderAccessor(externalResources(loader)));
+            }
+        } else {
+            accessors.add(new MigrationClassLoaderAccessor(loader));
         }
-        resourceAccessors.add(new MigrationClassLoaderAccessor(loader));
-        resourceAccessors.add(new FileSystemResourceAccessor());
-        return resourceAccessors;
+        accessors.add(new FileSystemResourceAccessor());
+        return accessors;
     }
 
     private static ClassLoader externalResources(ClassLoader loader) {
+        // Search URL roots parent first without delegating unregistered paths to the image loader.
+        var roots = new ArrayList<URLClassLoader>();
+        ClassLoader parent = loader;
+        while (parent instanceof URLClassLoader urls) {
+            roots.addFirst(urls);
+            parent = urls.getParent();
+        }
+        // A custom loader supplies its own resources and handles its own parents.
+        ClassLoader custom = parent == ClassLoader.getSystemClassLoader() || parent == ClassLoader.getPlatformClassLoader() ? null : parent;
         return new ClassLoader(loader) {
             @Override
             public Enumeration<URL> getResources(String name) throws IOException {
-                // Search external roots in parent-first order without asking the image loader
-                // for unregistered directories or files provided only at runtime.
                 var locations = new ArrayList<URL>();
-                for (ClassLoader current = loader; current != null; current = current.getParent()) {
-                    if (current instanceof URLClassLoader urlLoader) {
-                        locations.addAll(0, Collections.list(urlLoader.findResources(name)));
-                    }
+                if (custom != null) {
+                    locations.addAll(Collections.list(custom.getResources(name)));
                 }
+                for (URLClassLoader root : roots) {
+                    locations.addAll(Collections.list(root.findResources(name)));
+                }
+                locations.removeIf(url -> "resource".equals(url.getProtocol()));
                 return Collections.enumeration(locations);
             }
         };
@@ -143,14 +154,16 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
         private boolean contains(String path) throws IOException {
             Path directory = getRootPath();
             for (Path part : directory.resolve(path.replace('\\', '/')).normalize()) {
-                Path next = directory.resolve(part);
+                if (!Files.isDirectory(directory)) {
+                    return false;
+                }
+                // Compare names because listed image paths carry an entry ID.
                 try (var entries = Files.list(directory)) {
-                    // Listed resource paths carry an image entry ID that resolved paths lack.
-                    if (entries.map(Path::toString).noneMatch(next.toString()::equals)) {
+                    if (entries.noneMatch(entry -> entry.getFileName().toString().equals(part.toString()))) {
                         return false;
                     }
                 }
-                directory = next;
+                directory = directory.resolve(part);
             }
             return true;
         }
