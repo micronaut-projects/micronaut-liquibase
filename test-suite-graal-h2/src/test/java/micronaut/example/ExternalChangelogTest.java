@@ -91,6 +91,21 @@ class ExternalChangelogTest {
     }
 
     @Test
+    void includesExternalMigrationsProvidedOnlyByFindResources(@TempDir Path root) throws Exception {
+        writeExternalMigration(root.resolve("db/local"));
+        var loader = new ClassLoader(getClass().getClassLoader()) {
+            @Override
+            protected Enumeration<URL> findResources(String name) throws IOException {
+                if (name.startsWith("db/local/") && Files.exists(root.resolve(name))) {
+                    return Collections.enumeration(List.of(root.resolve(name).toUri().toURL()));
+                }
+                return Collections.emptyEnumeration();
+            }
+        };
+        assertMigrations(loader, "db/local/master.xml", "external");
+    }
+
+    @Test
     void embeddedFileDoesNotHideAnExternalDirectory(@TempDir Path root) throws Exception {
         // The image contains a file at this path, while the external root contains a directory.
         writeExternalMigration(root.resolve("db/liquibase-changelog.xml"));

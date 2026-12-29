@@ -16,22 +16,43 @@
 package io.micronaut.liquibase;
 
 import io.micronaut.core.annotation.Internal;
+import io.micronaut.liquibase.LiquibaseResourceAccessor.NativeLookup;
 import org.graalvm.nativeimage.hosted.Feature;
-import org.graalvm.nativeimage.hosted.RuntimeReflection;
+import org.graalvm.nativeimage.hosted.RuntimeClassInitialization;
+
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.net.URLClassLoader;
+import java.util.Enumeration;
 
 /**
- * Preserve the declaring class of getResources for native migration discovery.
+ * Resolve external resource lookups at image build time, before reflection metadata is restricted.
  */
 @Internal
 public final class LiquibaseClassLoaderFeature implements Feature {
     @Override
     public void beforeAnalysis(BeforeAnalysisAccess access) {
-        access.registerSubtypeReachabilityHandler((duringAnalysis, type) -> {
-            try {
-                RuntimeReflection.registerAsQueried(type.getMethod("getResources", String.class));
-            } catch (NoSuchMethodException e) {
-                throw new IllegalStateException(e);
+        RuntimeClassInitialization.initializeAtBuildTime(NativeLookup.class);
+        access.registerSubtypeReachabilityHandler((duringAnalysis, type) -> registerLoader(type), ClassLoader.class);
+    }
+
+    private static void registerLoader(Class<?> type) {
+        if (type.getModule() == ClassLoader.class.getModule() || URLClassLoader.class.isAssignableFrom(type)) {
+            return;
+        }
+        try {
+            if (type.getMethod("getResources", String.class).getDeclaringClass() != ClassLoader.class) {
+                NativeLookup.CUSTOM.add(type);
+            } else if (type.getModule().isOpen(type.getPackageName(), LiquibaseClassLoaderFeature.class.getModule())) {
+                // A protected findResources can be inherited from an intermediate loader.
+                var lookup = MethodHandles.privateLookupIn(type, MethodHandles.lookup());
+                var find = lookup.findVirtual(type, "findResources", MethodType.methodType(Enumeration.class, String.class));
+                if (lookup.revealDirect(find).getDeclaringClass() != ClassLoader.class) {
+                    NativeLookup.LOCAL.put(type, find);
+                }
             }
-        }, ClassLoader.class);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot resolve resource lookup for " + type.getName(), e);
+        }
     }
 }

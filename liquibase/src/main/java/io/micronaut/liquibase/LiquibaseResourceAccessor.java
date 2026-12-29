@@ -29,6 +29,7 @@ import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.lang.invoke.MethodHandle;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
@@ -45,7 +46,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.SortedSet;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Micronaut bean implementing {@link liquibase.resource.ResourceAccessor}.
@@ -109,18 +112,28 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
     }
 
     private static ClassLoader externalResources(ClassLoader loader) {
-        // Search URL roots parent first without delegating unregistered paths to the image loader.
-        var roots = new ArrayList<URLClassLoader>();
-        ClassLoader custom = collectUrlRoots(loader, roots);
+        // Search parent first without sending unregistered paths to the image loader.
+        var lookups = new ArrayList<NativeLookup>();
+        for (ClassLoader current = loader; current != null; current = current.getParent()) {
+            if (current instanceof URLClassLoader urls) {
+                lookups.addFirst(urls::findResources);
+            } else if (NativeLookup.CUSTOM.contains(current.getClass())) {
+                // A custom getResources handles its own parents.
+                lookups.addFirst(current::getResources);
+                break;
+            } else {
+                MethodHandle find = NativeLookup.LOCAL.get(current.getClass());
+                if (find != null) {
+                    lookups.addFirst(NativeLookup.bind(find, current));
+                }
+            }
+        }
         return new ClassLoader(loader) {
             @Override
             public Enumeration<URL> getResources(String name) throws IOException {
                 var locations = new ArrayList<URL>();
-                if (custom != null) {
-                    locations.addAll(Collections.list(custom.getResources(name)));
-                }
-                for (URLClassLoader root : roots) {
-                    locations.addAll(Collections.list(root.findResources(name)));
+                for (NativeLookup lookup : lookups) {
+                    locations.addAll(Collections.list(lookup.find(name)));
                 }
                 locations.removeIf(url -> "resource".equals(url.getProtocol()));
                 return Collections.enumeration(locations);
@@ -128,27 +141,26 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
         };
     }
 
-    private static @Nullable ClassLoader collectUrlRoots(ClassLoader loader, List<URLClassLoader> roots) {
-        for (ClassLoader current = loader; current != null; current = current.getParent()) {
-            if (current == ClassLoader.getSystemClassLoader() || current == ClassLoader.getPlatformClassLoader()) {
-                break;
-            }
-            if (current instanceof URLClassLoader urls) {
-                roots.addFirst(urls);
-            } else if (overridesGetResources(current)) {
-                // A custom lookup supplies its own resources and handles its own parents.
-                return current;
-            }
-            // Skip inherited getResources: it delegates unregistered paths to the image first.
-        }
-        return null;
-    }
+    @FunctionalInterface
+    interface NativeLookup {
+        // Populated by LiquibaseClassLoaderFeature at image build time.
+        Set<Class<?>> CUSTOM = ConcurrentHashMap.newKeySet();
+        Map<Class<?>, MethodHandle> LOCAL = new ConcurrentHashMap<>();
 
-    private static boolean overridesGetResources(ClassLoader loader) {
-        try {
-            return loader.getClass().getMethod("getResources", String.class).getDeclaringClass() != ClassLoader.class;
-        } catch (NoSuchMethodException e) {
-            throw new IllegalStateException(e);
+        Enumeration<URL> find(String name) throws IOException;
+
+        @SuppressWarnings("unchecked")
+        static NativeLookup bind(MethodHandle method, ClassLoader loader) {
+            MethodHandle find = method.bindTo(loader);
+            return name -> {
+                try {
+                    return (Enumeration<URL>) find.invokeExact(name);
+                } catch (IOException | RuntimeException | Error e) {
+                    throw e;
+                } catch (Throwable e) {
+                    throw new IOException("Cannot look up " + name, e);
+                }
+            };
         }
     }
 
