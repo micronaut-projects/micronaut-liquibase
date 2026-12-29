@@ -57,6 +57,9 @@ dependency:jul-to-slf4j[groupId="org.slf4j"]
 
 snippet::io.micronaut.liquibase.docs.Application[tags="imports,clazz"]
 
+[.lang-typescript]
+NOTE: In TypeScript, this function goes into the `main.ts` at the top of your sources. The main class `io.micronaut.context.typescript.TypeScriptApplication` calls it when the application starts.
+
 With the previous configuration, starting your application again will show the logs properly:
 
 [source, bash]
