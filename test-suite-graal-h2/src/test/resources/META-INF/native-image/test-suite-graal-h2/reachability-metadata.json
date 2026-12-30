@@ -1,0 +1,7 @@
+{
+  "resources": [
+    { "glob": "db/modular/master.xml" },
+    { "glob": "db/modular/liquibase/" },
+    { "glob": "db/modular/liquibase/01-external.sql" }
+  ]
+}

@@ -43,16 +43,31 @@ public final class LiquibaseClassLoaderFeature implements Feature {
         try {
             if (type.getMethod("getResources", String.class).getDeclaringClass() != ClassLoader.class) {
                 NativeLookup.CUSTOM.add(type);
-            } else if (type.getModule().isOpen(type.getPackageName(), LiquibaseClassLoaderFeature.class.getModule())) {
-                // A protected findResources can be inherited from an intermediate loader.
-                var lookup = MethodHandles.privateLookupIn(type, MethodHandles.lookup());
-                var find = lookup.findVirtual(type, "findResources", MethodType.methodType(Enumeration.class, String.class));
-                if (lookup.revealDirect(find).getDeclaringClass() != ClassLoader.class) {
-                    NativeLookup.LOCAL.put(type, find);
+            } else if (overridesFindResources(type)) {
+                var signature = MethodType.methodType(Enumeration.class, String.class);
+                if (type.getModule().isOpen(type.getPackageName(), LiquibaseClassLoaderFeature.class.getModule())) {
+                    var lookup = MethodHandles.privateLookupIn(type, MethodHandles.lookup());
+                    NativeLookup.LOCAL.put(type, lookup.findVirtual(type, "findResources", signature));
+                } else {
+                    // A closed module permits only the public lookup. In exact mode the image
+                    // must know the resource names before getResources calls findResources.
+                    NativeLookup.LOCAL.put(type, MethodHandles.publicLookup().findVirtual(ClassLoader.class, "getResources", signature));
                 }
             }
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Cannot resolve resource lookup for " + type.getName(), e);
         }
+    }
+
+    private static boolean overridesFindResources(Class<?> type) {
+        for (Class<?> current = type; current != ClassLoader.class; current = current.getSuperclass()) {
+            try {
+                current.getDeclaredMethod("findResources", String.class);
+                return true;
+            } catch (NoSuchMethodException ignored) {
+                // An intermediate loader may supply the protected override.
+            }
+        }
+        return false;
     }
 }

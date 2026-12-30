@@ -1,5 +1,6 @@
 package micronaut.example;
 
+import fixture.loader.MigrationLoader;
 import io.micronaut.context.ApplicationContext;
 import io.micronaut.liquibase.LiquibaseResourceAccessor;
 import liquibase.Contexts;
@@ -103,6 +104,17 @@ class ExternalChangelogTest {
             }
         };
         assertMigrations(loader, "db/local/master.xml", "external");
+    }
+
+    @Test
+    void includesExternalMigrationsFromAClosedNamedModule(@TempDir Path root) throws Exception {
+        // Only the lookup names are registered for exact mode. The files exist solely under the temporary root.
+        writeExternalMigration(root.resolve("db/modular"));
+        var loader = new MigrationLoader(getClass().getClassLoader(), root);
+        Module module = loader.getClass().getModule();
+        assertEquals("example.migrations", module.getName());
+        assertFalse(module.isOpen(loader.getClass().getPackageName(), LiquibaseResourceAccessor.class.getModule()));
+        assertMigrations(loader, "db/modular/master.xml", "external");
     }
 
     @Test
