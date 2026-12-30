@@ -16,9 +16,11 @@
 package io.micronaut.liquibase;
 
 import io.micronaut.context.env.Environment;
+import io.micronaut.core.util.NativeImageUtils;
 import jakarta.inject.Singleton;
 import liquibase.resource.ClassLoaderResourceAccessor;
 import liquibase.resource.CompositeResourceAccessor;
+import liquibase.resource.DirectoryResourceAccessor;
 import liquibase.resource.FileSystemResourceAccessor;
 import liquibase.resource.Resource;
 import liquibase.resource.ResourceAccessor;
@@ -26,10 +28,15 @@ import liquibase.resource.ZipResourceAccessor;
 import org.jspecify.annotations.Nullable;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.lang.invoke.MethodHandle;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystemAlreadyExistsException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -38,7 +45,10 @@ import java.util.Enumeration;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.SortedSet;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Micronaut bean implementing {@link liquibase.resource.ResourceAccessor}.
@@ -83,10 +93,120 @@ public class LiquibaseResourceAccessor extends CompositeResourceAccessor {
      * @return A list of {@link ResourceAccessor} to look for migrations
      */
     protected static List<ResourceAccessor> buildResourceAccessors(Environment environment) {
-        List<ResourceAccessor> resourceAccessors = new ArrayList<>(2);
-        resourceAccessors.add(new MigrationClassLoaderAccessor(environment.getClassLoader()));
-        resourceAccessors.add(new FileSystemResourceAccessor());
-        return resourceAccessors;
+        List<ResourceAccessor> accessors = new ArrayList<>(3);
+        ClassLoader loader = environment.getClassLoader();
+        if (NativeImageUtils.inImageRuntimeCode()) {
+            try {
+                accessors.add(new NativeImageResourceAccessor());
+            } catch (IOException e) {
+                throw new UncheckedIOException("Cannot open the native image resource file system", e);
+            }
+            if (loader != ClassLoader.getSystemClassLoader()) {
+                accessors.add(new MigrationClassLoaderAccessor(externalResources(loader)));
+            }
+        } else {
+            accessors.add(new MigrationClassLoaderAccessor(loader));
+        }
+        accessors.add(new FileSystemResourceAccessor());
+        return accessors;
+    }
+
+    private static ClassLoader externalResources(ClassLoader loader) {
+        // Search parent first without sending unregistered paths to the image loader.
+        var lookups = new ArrayList<NativeLookup>();
+        for (ClassLoader current = loader; current != null; current = current.getParent()) {
+            if (current instanceof URLClassLoader urls) {
+                lookups.addFirst(urls::findResources);
+            } else if (NativeLookup.CUSTOM.contains(current.getClass())) {
+                // A custom getResources handles its own parents.
+                lookups.addFirst(current::getResources);
+                break;
+            } else {
+                MethodHandle find = NativeLookup.LOCAL.get(current.getClass());
+                if (find != null) {
+                    lookups.addFirst(NativeLookup.bind(find, current));
+                }
+            }
+        }
+        return new ClassLoader(loader) {
+            @Override
+            public Enumeration<URL> getResources(String name) throws IOException {
+                var locations = new ArrayList<URL>();
+                for (NativeLookup lookup : lookups) {
+                    locations.addAll(Collections.list(lookup.find(name)));
+                }
+                locations.removeIf(url -> "resource".equals(url.getProtocol()));
+                return Collections.enumeration(locations);
+            }
+        };
+    }
+
+    @FunctionalInterface
+    interface NativeLookup {
+        // Populated by LiquibaseClassLoaderFeature at image build time.
+        Set<Class<?>> CUSTOM = ConcurrentHashMap.newKeySet();
+        Map<Class<?>, MethodHandle> LOCAL = new ConcurrentHashMap<>();
+
+        Enumeration<URL> find(String name) throws IOException;
+
+        @SuppressWarnings("unchecked")
+        static NativeLookup bind(MethodHandle method, ClassLoader loader) {
+            MethodHandle find = method.bindTo(loader);
+            return name -> {
+                try {
+                    return (Enumeration<URL>) find.invokeExact(name);
+                } catch (IOException | RuntimeException | Error e) {
+                    throw e;
+                } catch (Throwable e) {
+                    throw new IOException("Cannot look up " + name, e);
+                }
+            };
+        }
+    }
+
+    private static final class NativeImageResourceAccessor extends DirectoryResourceAccessor {
+        private NativeImageResourceAccessor() throws IOException {
+            super(nativeResourceFileSystem().getPath("/"));
+        }
+
+        @Override
+        public List<Resource> getAll(String path) throws IOException {
+            return contains(path) ? super.getAll(path) : List.of();
+        }
+
+        @Override
+        public List<Resource> search(String path, SearchOptions options) throws IOException {
+            return contains(path) ? super.search(path, options) : List.of();
+        }
+
+        // Even Files.exists can trigger a missing registration for an external migration.
+        // Walk only entries listed by the image file system.
+        private boolean contains(String path) throws IOException {
+            Path directory = getRootPath();
+            for (Path part : directory.resolve(path.replace('\\', '/')).normalize()) {
+                if (!Files.isDirectory(directory)) {
+                    return false;
+                }
+                // Compare names because listed image paths carry an entry ID.
+                try (var entries = Files.list(directory)) {
+                    if (entries.noneMatch(entry -> entry.getFileName().toString().equals(part.toString()))) {
+                        return false;
+                    }
+                }
+                directory = directory.resolve(part);
+            }
+            return true;
+        }
+
+        private static FileSystem nativeResourceFileSystem() throws IOException {
+            // The file system is shared and the returned resources still need it after search completes.
+            URI root = URI.create("resource:/");
+            try {
+                return FileSystems.newFileSystem(root, Map.of("create", "true"));
+            } catch (FileSystemAlreadyExistsException e) {
+                return FileSystems.getFileSystem(root);
+            }
+        }
     }
 
     private static final class MigrationClassLoaderAccessor extends ClassLoaderResourceAccessor {

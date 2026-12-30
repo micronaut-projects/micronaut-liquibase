@@ -4,6 +4,7 @@ plugins {
 
 dependencies {
     annotationProcessor(mnSerde.micronaut.serde.processor)
+    compileOnly mn.graalvm.nativeimage
     compileOnly mn.micronaut.inject.java
     compileOnly(mnSerde.micronaut.serde.api)
     compileOnly(mnSerde.micronaut.serde.jackson)

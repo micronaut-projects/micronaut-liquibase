@@ -48,4 +48,14 @@ class UserControllerTest {
             assertEquals("executed", resultSet.getString("marker"));
         }
     }
+
+    @Test
+    void includesSqlChangelogsRelativeToTheMasterChangelog() throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+             Statement statement = connection.createStatement();
+             ResultSet resultSet = statement.executeQuery("SELECT marker FROM native_image_include_all_test")) {
+            assertTrue(resultSet.next());
+            assertEquals("included", resultSet.getString("marker"));
+        }
+    }
 }
